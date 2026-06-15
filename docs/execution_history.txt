@@ -1,0 +1,68 @@
+Local pipeline execution
+
+Command:
+python -m src.pipeline
+
+Result:
+INFO starting pipeline
+INFO uploaded blob raw/weather/2026-06-15.json
+INFO wrote 3 rows to postgres
+INFO pipeline complete (today=2026-06-15)
+
+Blob verification:
+Command:
+az storage blob list --connection-string "$AZURE_STORAGE_CONNECTION_STRING" --container-name raw --prefix raw/weather/ -o table
+
+Verified blob:
+raw/weather/2026-06-15.json
+Content Type: application/json
+
+Postgres verification:
+Schema:
+dev_pavel_tisner
+
+Table:
+weather_readings
+
+Query result:
+count: 3
+('amsterdam', 2026-06-15 06:00:00+00:00, 18.5, 72)
+('utrecht', 2026-06-15 06:00:00+00:00, 17.8, 75)
+('rotterdam', 2026-06-15 06:00:00+00:00, 19.1, 70)
+
+Rerun behavior:
+The pipeline was run more than once on the same day. The row count stayed 3, confirming that ON CONFLICT DO UPDATE prevents duplicates.
+
+Docker local execution
+
+Build command:
+docker build -t week6-pavel-tisner-pipeline:local .
+
+Run command:
+docker run --rm \
+  -e POSTGRES_URL="$POSTGRES_URL" \
+  -e AZURE_STORAGE_CONNECTION_STRING="$AZURE_STORAGE_CONNECTION_STRING" \
+  week6-pavel-tisner-pipeline:local
+
+Result:
+INFO starting pipeline
+INFO uploaded blob raw/weather/2026-06-15.json
+INFO wrote 3 rows to postgres
+INFO pipeline complete (today=2026-06-15)
+
+Azure Container Apps Job execution
+
+Job name:
+job-week6-pavel-tisner
+
+Execution:
+job-week6-pavel-tisner-79lqj89
+
+Replica:
+job-week6-pavel-tisner-79lqj89-7zmr8
+
+Logs:
+starting pipeline
+uploaded blob raw/weather/2026-06-15.json
+wrote 3 rows to postgres
+pipeline complete (today=2026-06-15)
