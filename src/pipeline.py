@@ -15,22 +15,9 @@ Reference chapters:
 
 import logging
 import os
-from datetime import date
 
-import json
-from contextlib import closing
+from sqlalchemy import create_engine, text
 
-try:
-    import psycopg2  # type: ignore[import]
-except ImportError as exc:
-    raise ImportError(
-        """psycopg2 is required to run this pipeline. 
-        Install it with `pip install psycopg2-binary`."""
-    ) from exc
-from azure.storage.blob import BlobServiceClient
-
-
-logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 logger = logging.getLogger(__name__)
 logging.getLogger("azure").setLevel(logging.WARNING)
 
@@ -109,55 +96,42 @@ def upload_raw_to_blob(records: list[dict], blob_conn_str: str, source: str) -> 
     return blob_name
 
 
-def write_to_postgres(records: list[dict], postgres_url: str) -> int:
-    """Insert (or upsert) records into Azure Postgres. Return the row count.
+def ensure_sslmode_require(postgres_url: str) -> str:
+    """Ensure Azure PostgreSQL connection uses sslmode=require."""
+    if "sslmode=" in postgres_url:
+        return postgres_url
 
-    Steps:
-        1. Open a psycopg2 connection wrapped so it is closed cleanly when the
-           function returns, even on error.
-        2. Ensure the target table exists (create it if missing).
-        3. Insert each record. The pipeline must be safe to rerun on the same
-           day: a re-run must update rather than fail.
-        4. Commit and return the number of rows written.
+    separator = "&" if "?" in postgres_url else "?"
+    return f"{postgres_url}{separator}sslmode=require"
 
-    See Chapter 4 for the connection-and-cursor pattern this is based on.
-    """
-    with closing(psycopg2.connect(postgres_url)) as conn:
-        with conn.cursor() as cursor:
-            cursor.execute(
-                """
-                CREATE TABLE IF NOT EXISTS weather (
-                    station TEXT,
-                    timestamp TIMESTAMPTZ,
-                    temperature_c REAL,
-                    humidity_pct REAL,
-                    PRIMARY KEY (station, timestamp)
-                )
-                """
-            )
 
-            for record in records:
-                cursor.execute(
-                    """
-                    INSERT INTO weather (
-                    station, timestamp, temperature_c, humidity_pct
-                    )
-                    VALUES (%s, %s, %s, %s)
-                    ON CONFLICT (station, timestamp) DO UPDATE
-                    SET temperature_c = EXCLUDED.temperature_c,
-                        humidity_pct = EXCLUDED.humidity_pct
-                    """,
-                    (
-                        record["station"],
-                        record["timestamp"],
-                        record["temperature_c"],
-                        record["humidity_pct"],
-                    ),
-                )
+def write_to_postgres(df):
+    """Write weather readings to the personal PostgreSQL schema."""
+    postgres_url = os.environ.get("POSTGRES_URL")
 
-        conn.commit()
-        return len(records)
+    if not postgres_url:
+        raise ValueError("POSTGRES_URL environment variable is not set.")
 
+    postgres_url = ensure_sslmode_require(postgres_url)
+
+    github_username = os.environ.get("GITHUB_USERNAME", "halyna1995")
+    schema_name = f"dev_{github_username}"
+    table_name = "weather_readings"
+
+    engine = create_engine(postgres_url)
+
+    with engine.begin() as connection:
+        connection.execute(text(f"CREATE SCHEMA IF NOT EXISTS {schema_name}"))
+
+    df.to_sql(
+        table_name,
+        engine,
+        schema=schema_name,
+        if_exists="replace",
+        index=False,
+    )
+
+    logger.info("Wrote %s rows to %s.%s", len(df), schema_name, table_name)
 
 def run() -> None:
     """Run the pipeline end to end."""
