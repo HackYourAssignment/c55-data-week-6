@@ -68,6 +68,7 @@ Verification commands:
 az containerapp job execution list --name halyna1995-job --resource-group rg-hyf-data --output table
 
 az storage blob list --account-name hyfstoragedev --container-name raw --auth-mode login --output table
+```
 
 ## Check your score locally
 
