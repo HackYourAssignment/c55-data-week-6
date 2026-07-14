@@ -15,10 +15,11 @@ Reference chapters:
 
 import logging
 import os
-from datetime import date
 
-logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+from sqlalchemy import create_engine, text
+
 logger = logging.getLogger(__name__)
+logging.getLogger("azure").setLevel(logging.WARNING)
 
 # TASK 3 hint: quiet the Azure SDK so its DEBUG output does not drown your own
 # pipeline logs. The right call lives in Chapter 5 (Viewing logs).
@@ -37,9 +38,24 @@ def get_config() -> dict:
 
     Raise RuntimeError with a clear message if a required variable is missing.
     """
-    raise NotImplementedError(
-        "Task 3: read POSTGRES_URL and AZURE_STORAGE_CONNECTION_STRING from os.environ"
-    )
+
+    postqres_url = os.environ.get("POSTGRES_URL")
+    storage_connection = os.environ.get("AZURE_STORAGE_CONNECTION_STRING")
+    source_name = os.environ.get("SOURCE_NAME", "weather")
+
+    missing = []
+    if not postqres_url:
+        missing.append("POSTGRES_URL")
+    if not storage_connection:
+        missing.append("AZURE_STORAGE_CONNECTION_STRING")
+    if missing:
+        raise RuntimeError(f"Missing environment variables: {', '.join(missing)}")
+
+    return {
+        "postgres_url": postqres_url,
+        "azure_storage_connection": storage_connection,
+        "source_name": source_name,
+    }
 
 
 def fetch_records() -> list[dict]:
@@ -49,7 +65,14 @@ def fetch_records() -> list[dict]:
     one dict with a stable key set (for example: station, timestamp,
     temperature_c, humidity_pct).
     """
-    raise NotImplementedError("Task 3: return a list of at least one record")
+    return [
+        {
+            "station": "Eindhoven",
+            "timestamp": f"{date.today().isoformat()}T6:00:00Z",
+            "temperature_c": 18.5,
+            "humidity_pct": 72,
+        }
+    ]
 
 
 def upload_raw_to_blob(records: list[dict], blob_conn_str: str, source: str) -> str:
@@ -62,33 +85,63 @@ def upload_raw_to_blob(records: list[dict], blob_conn_str: str, source: str) -> 
     teacher has pre-created it). Overwrite if the blob already exists so
     same-day reruns succeed.
     """
-    raise NotImplementedError("Task 1 + Task 3: upload records to blob storage")
+    blob_name = f"raw/{source}/{date.today().isoformat()}.json"
+    client = BlobServiceClient.from_connection_string(blob_conn_str)
+    container_client = client.get_container_client("raw")
+
+    data = json.dumps(records, indent=2).encode("utf-8")
+
+    container_client.upload_blob(blob_name, data, overwrite=True)
+
+    return blob_name
 
 
-def write_to_postgres(records: list[dict], postgres_url: str) -> int:
-    """Insert (or upsert) records into Azure Postgres. Return the row count.
+def ensure_sslmode_require(postgres_url: str) -> str:
+    """Ensure Azure PostgreSQL connection uses sslmode=require."""
+    if "sslmode=" in postgres_url:
+        return postgres_url
 
-    Steps:
-        1. Open a psycopg2 connection wrapped so it is closed cleanly when the
-           function returns, even on error.
-        2. Ensure the target table exists (create it if missing).
-        3. Insert each record. The pipeline must be safe to rerun on the same
-           day: a re-run must update rather than fail.
-        4. Commit and return the number of rows written.
+    separator = "&" if "?" in postgres_url else "?"
+    return f"{postgres_url}{separator}sslmode=require"
 
-    See Chapter 4 for the connection-and-cursor pattern this is based on.
-    """
-    raise NotImplementedError("Task 2 + Task 3: insert rows into Azure Postgres")
 
+def write_to_postgres(df):
+    """Write weather readings to the personal PostgreSQL schema."""
+    postgres_url = os.environ.get("POSTGRES_URL")
+
+    if not postgres_url:
+        raise ValueError("POSTGRES_URL environment variable is not set.")
+
+    postgres_url = ensure_sslmode_require(postgres_url)
+
+    github_username = os.environ.get("GITHUB_USERNAME", "halyna1995")
+    schema_name = f"dev_{github_username}"
+    table_name = "weather_readings"
+
+    engine = create_engine(postgres_url)
+
+    with engine.begin() as connection:
+        connection.execute(text(f"CREATE SCHEMA IF NOT EXISTS {schema_name}"))
+
+    df.to_sql(
+        table_name,
+        engine,
+        schema=schema_name,
+        if_exists="replace",
+        index=False,
+    )
+
+    logger.info("Wrote %s rows to %s.%s", len(df), schema_name, table_name)
 
 def run() -> None:
+    """Run the pipeline end to end."""
     config = get_config()
     logger.info("starting pipeline")
     records = fetch_records()
 
     blob_name = upload_raw_to_blob(
         records,
-        config["azure_storage_connection_string"],
+        config["azure_storage_connection"],
         config["source_name"],
     )
     logger.info("uploaded blob %s", blob_name)
