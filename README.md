@@ -53,23 +53,18 @@ az login --use-device-code --tenant 07a14c4e-d88c-42f7-83b3-13af7e57ff3d
 ```bash
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-cp .env.example .env  # fill in real connection strings, never commit them
+cp .env.example .env  # fill in real connection strings, never commit them; POSTGRES_URL must include sslmode=require
 set -a && source .env && set +a
 python -m src.pipeline
 ```
 
-## Verifying your deployment (Task 5)
+## Verification
 
-After deploying the Container App Job and triggering a run, capture proof:
+The Azure Container App Job `job-week6-pavel-tisner` was deployed and triggered successfully.
 
-1. Open the Azure portal, find your Container App Job, open the **Execution
-   history** blade.
-2. Screenshot the most recent successful run.
-3. Save the screenshot to `docs/`.
-4. Replace this whole section with one called `## Verification` and embed
-   your screenshot using a Markdown image link. The grader looks for the
-   `## Verification` heading and a `![alt](docs/your-file.png)` reference
-   pointing at the image you committed.
+The latest execution completed the pipeline and wrote raw JSON to Azure Blob Storage and 3 rows to Azure PostgreSQL.
+
+![Execution history](docs/execution_history.png)
 
 ## Check your score locally
 

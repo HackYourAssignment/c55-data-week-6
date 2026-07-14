@@ -13,12 +13,17 @@ Reference chapters:
 - Container Job:    Data Track/Week 6/week_6__5_container_apps_jobs.md
 """
 
+import json
 import logging
 import os
+from contextlib import closing
 from datetime import date
+import psycopg2
+from azure.storage.blob import BlobServiceClient
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 logger = logging.getLogger(__name__)
+logging.getLogger("azure").setLevel(logging.WARNING)
 
 # TASK 3 hint: quiet the Azure SDK so its DEBUG output does not drown your own
 # pipeline logs. The right call lives in Chapter 5 (Viewing logs).
@@ -37,9 +42,22 @@ def get_config() -> dict:
 
     Raise RuntimeError with a clear message if a required variable is missing.
     """
-    raise NotImplementedError(
-        "Task 3: read POSTGRES_URL and AZURE_STORAGE_CONNECTION_STRING from os.environ"
-    )
+    postgres_url = os.environ.get("POSTGRES_URL")
+    azure_storage_connection_string = os.environ.get("AZURE_STORAGE_CONNECTION_STRING")
+
+    if not postgres_url:
+        raise RuntimeError("Missing required environment variable: POSTGRES_URL")
+
+    if not azure_storage_connection_string:
+        raise RuntimeError(
+            "Missing required environment variable: AZURE_STORAGE_CONNECTION_STRING"
+        )
+
+    return {
+        "postgres_url": postgres_url,
+        "azure_storage_connection_string": azure_storage_connection_string,
+        "source_name": os.environ.get("SOURCE_NAME", "weather"),
+    }
 
 
 def fetch_records() -> list[dict]:
@@ -49,7 +67,28 @@ def fetch_records() -> list[dict]:
     one dict with a stable key set (for example: station, timestamp,
     temperature_c, humidity_pct).
     """
-    raise NotImplementedError("Task 3: return a list of at least one record")
+    today = date.today().isoformat()
+
+    return [
+        {
+            "station": "amsterdam",
+            "timestamp": f"{today}T06:00:00Z",
+            "temperature_c": 18.5,
+            "humidity_pct": 72,
+        },
+        {
+            "station": "utrecht",
+            "timestamp": f"{today}T06:00:00Z",
+            "temperature_c": 17.8,
+            "humidity_pct": 75,
+        },
+        {
+            "station": "rotterdam",
+            "timestamp": f"{today}T06:00:00Z",
+            "temperature_c": 19.1,
+            "humidity_pct": 70,
+        },
+    ]
 
 
 def upload_raw_to_blob(records: list[dict], blob_conn_str: str, source: str) -> str:
@@ -62,7 +101,23 @@ def upload_raw_to_blob(records: list[dict], blob_conn_str: str, source: str) -> 
     teacher has pre-created it). Overwrite if the blob already exists so
     same-day reruns succeed.
     """
-    raise NotImplementedError("Task 1 + Task 3: upload records to blob storage")
+    blob_name = f"raw/{source}/{date.today().isoformat()}.json"
+
+    blob_service_client = BlobServiceClient.from_connection_string(blob_conn_str)
+
+    container_client = blob_service_client.get_container_client("raw")
+
+    raw_json = json.dumps(records, ensure_ascii=False, indent=2)
+    raw_bytes = raw_json.encode("utf-8")
+
+    container_client.upload_blob(
+        name=blob_name,
+        data=raw_bytes,
+        overwrite=True,
+        content_type="application/json",
+    )
+
+    return blob_name
 
 
 def write_to_postgres(records: list[dict], postgres_url: str) -> int:
@@ -78,7 +133,55 @@ def write_to_postgres(records: list[dict], postgres_url: str) -> int:
 
     See Chapter 4 for the connection-and-cursor pattern this is based on.
     """
-    raise NotImplementedError("Task 2 + Task 3: insert rows into Azure Postgres")
+    with closing(psycopg2.connect(postgres_url)) as conn:
+        with conn:
+            with conn.cursor() as cur:
+                cur.execute("""
+                    CREATE SCHEMA IF NOT EXISTS dev_pavel_tisner
+                """)
+
+                cur.execute("""
+                    SET search_path TO dev_pavel_tisner
+                """)
+
+                cur.execute("""
+                    CREATE TABLE IF NOT EXISTS weather_readings (
+                        id SERIAL PRIMARY KEY,
+                        station TEXT NOT NULL,
+                        timestamp TIMESTAMPTZ NOT NULL,
+                        temperature_c DOUBLE PRECISION NOT NULL,
+                        humidity_pct INTEGER NOT NULL,
+                        ingested_at TIMESTAMPTZ DEFAULT NOW(),
+                        UNIQUE(station, timestamp)
+                    )
+                """)
+
+                for record in records:
+                    cur.execute(
+                        """
+                        INSERT INTO weather_readings (
+                            station,
+                            timestamp,
+                            temperature_c,
+                            humidity_pct
+                        )
+
+                        VALUES (%s, %s, %s, %s)
+                        ON CONFLICT (station, timestamp) DO UPDATE SET
+                            temperature_c = EXCLUDED.temperature_c,
+                            humidity_pct = EXCLUDED.humidity_pct,
+                            ingested_at = NOW()
+                        """,
+
+                        (
+                            record["station"],
+                            record["timestamp"],
+                            record["temperature_c"],
+                            record["humidity_pct"],
+                        ),
+                    )
+
+    return len(records)
 
 
 def run() -> None:
